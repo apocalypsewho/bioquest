@@ -1,4 +1,5 @@
 import logging
+import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,4 +37,9 @@ app.include_router(field.router)
 @app.on_event("startup")
 def _startup():
     init_db()
+    if os.environ.get("RENDER") and get_settings().database_url.startswith("sqlite"):
+        _log.warning(
+            "Database is SQLite on Render's temporary disk: accounts and records are erased whenever "
+            "the service sleeps or restarts. Set BIOQUEST_DATABASE_URL to a permanent Postgres URL."
+        )
     check_in_background()  # proves photo storage works (bucket, keys, permissions) and logs the result
