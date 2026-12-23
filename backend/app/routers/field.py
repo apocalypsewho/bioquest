@@ -337,8 +337,9 @@ def _public_base(request: Request) -> str:
     explicit = getattr(s, "public_url", "") or os.environ.get("BIOQUEST_PUBLIC_URL", "")
     if explicit:
         return explicit.rstrip("/")
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    # behind several proxies these headers can hold a list ("https, http"): the first entry is the client-facing one
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip()
     return f"{proto}://{host}" if host else ""
 
 

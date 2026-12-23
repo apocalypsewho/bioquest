@@ -139,4 +139,10 @@ def test_export_endpoints_end_to_end():
         assert p.headers["x-records"] == "1" and "bioquest-lomas-de-lima-dwc.csv" in p.headers["content-disposition"]
         assert list(csv.DictReader(io.StringIO(p.text)))[0]["dataGeneralizations"]
 
+        # behind Render (TLS ends at its proxy) photo links must use the public https origin
+        proxied = c.get("/api/observations/export?format=csv", headers={
+            **h, "X-Forwarded-Proto": "https, http", "X-Forwarded-Host": "bioquest.example.org"})
+        media = list(csv.DictReader(io.StringIO(proxied.text)))[0]["associatedMedia"]
+        assert media == f"https://bioquest.example.org/api/photos/{up['id']}"
+
         assert c.get("/api/observations/export").status_code == 401
