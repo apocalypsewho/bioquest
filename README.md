@@ -34,7 +34,7 @@ FastAPI (backend/app)
  ├─ services/dwc.py           exportación Darwin Core (CSV y Darwin Core Archive con meta.xml + EML)
  ├─ services/media.py         limpieza de metadatos EXIF/GPS de las fotos subidas
  ├─ services/taxonomy_ai.py   TaxonSuggestionProvider (interfaz; sin modelo de visión real)
- ├─ services/storage.py       almacenamiento local o S3-compatible
+ ├─ services/storage.py       fotos y audios en disco local o en un bucket S3-compatible (R2, B2, AWS S3, MinIO)
  └─ routers/                  auth, taxa, occurrences, explore, models, missions, expeditions,
                               observations (+ sync offline, screening, refresco iNat), projects, discoveries,
                               profile, iNat OAuth, compare (+ literatura), admin
@@ -57,8 +57,49 @@ la fila `ModelRun` guarda el estado, así que se puede cambiar a Celery/RQ sin c
 
 Límites del plan gratuito de Render: el servicio se duerme tras ~15 min sin uso (el primer acceso tarda
 ~1 min en despertar), tiene 512 MB de RAM (los modelos pesados pueden quedarse sin memoria), las fotos
-subidas se pierden en cada reinicio (disco efímero) y la base PostgreSQL gratuita caduca a los 30 días
-salvo que la pases a un plan de pago.
+y audios subidos se pierden en cada reinicio (disco efímero) **salvo que configures un bucket** (sección
+siguiente) y la base PostgreSQL gratuita caduca a los 30 días salvo que la pases a un plan de pago.
+
+### Fotos y audios permanentes (bucket compatible con S3)
+BIOQUEST guarda los archivos en un bucket en cuanto encuentra `BIOQUEST_S3_BUCKET`; sin él usa el disco del
+servidor. Sirve cualquier servicio compatible con S3. El bucket debe ser **privado**: la app entrega cada foto
+por `/api/photos/{id}` aplicando la privacidad de la observación, así que nunca hace falta acceso público.
+
+**Opción recomendada: Cloudflare R2** (nivel gratuito mensual: 10 GB-mes de almacenamiento, 1 millón de operaciones
+de clase A —escrituras— y 10 millones de clase B —lecturas—; las descargas no se cobran).
+1. En https://dash.cloudflare.com → *R2 Object Storage* → *Create bucket*, p. ej. `bioquest-fotos` (clase *Standard*,
+   la del nivel gratuito). No actives el acceso público.
+2. En R2 → *Manage R2 API Tokens* → crea un token con permiso **Object Read & Write** y *Apply to specific buckets only*
+   → ese bucket. Copia el *Access Key ID*, el *Secret Access Key* (no se vuelve a mostrar) y el endpoint S3
+   (`https://<id-de-cuenta>.r2.cloudflarestorage.com`; el id de cuenta figura en R2 → *Overview*).
+
+**Alternativa: Backblaze B2** (los primeros 10 GB son gratis).
+1. *Buckets* → *Create a Bucket* → privado. En los datos del bucket figura su *Endpoint*
+   (p. ej. `s3.us-west-004.backblazeb2.com`).
+2. *Application Keys* → *Add a New Application Key*, con acceso solo a ese bucket y permiso *Read and Write*.
+   El *keyID* es el Access Key ID y el *applicationKey* es la clave secreta (la master key no sirve para S3).
+
+**Dónde ponerlas.** En Render: servicio `bioquest` → *Environment* → añade las cuatro variables y guarda
+(Render vuelve a desplegar). En la instalación con Docker: ponlas en el archivo `.env` de la raíz y ejecuta
+`docker compose up -d`.
+
+| Variable | Valor |
+|---|---|
+| `BIOQUEST_S3_BUCKET` | nombre del bucket |
+| `BIOQUEST_S3_ENDPOINT_URL` | endpoint S3 (vacío solo para AWS S3) |
+| `BIOQUEST_S3_ACCESS_KEY_ID` | Access Key ID / keyID |
+| `BIOQUEST_S3_SECRET_ACCESS_KEY` | Secret Access Key / applicationKey |
+
+La región se deduce del endpoint (R2 → `auto`, B2/AWS/Wasabi → la del nombre del host); `BIOQUEST_S3_REGION`
+la fija a mano. Al arrancar, la app escribe y lee un archivo de prueba en el bucket: el resultado aparece en
+**Admin → Photo & audio storage** («working», «kept after restarts: yes») y en el registro del servidor
+(`Photo storage OK` o el error exacto). Si el bucket falla, las subidas se rechazan con un aviso en lugar de
+perderse.
+
+Si ya tenías fotos en el disco (instalación con Docker), se siguen viendo después del cambio y puedes copiarlas
+al bucket, sin tocar la base de datos, con
+`docker compose exec api python scripts/migrate_photos_to_s3.py` (admite `--dry-run`; repetirlo no duplica nada).
+En el plan gratuito de Render no hay nada que copiar, porque su disco ya se borró en el último reinicio.
 
 ### Instalación rápida (Docker, con acceso desde el celular)
 ```bash
@@ -121,7 +162,7 @@ node frontend/e2e-demo-flow.cjs                         # recorrido del flujo DE
 | Crossref / literatura GBIF | **No** | — (pon `BIOQUEST_CONTACT_EMAIL` para el “polite pool” de Crossref) |
 | ESA WorldCover | **No** (descarga pública) | `BIOQUEST_LANDCOVER_DIR` si guardas las teselas en otro lugar |
 | Mapa base | No | Por defecto CARTO Dark Matter (datos OSM). Para uso comercial o tráfico alto usa un proveedor con key: `NEXT_PUBLIC_MAP_STYLE_URL` (p. ej. MapTiler/Stadia) |
-| S3 | Opcional | `BIOQUEST_STORAGE_BACKEND=s3`, `BIOQUEST_S3_BUCKET`, `BIOQUEST_S3_ENDPOINT_URL` + credenciales AWS estándar |
+| Bucket S3 para fotos y audios (R2, B2, AWS S3, MinIO) | Recomendado en Render | `BIOQUEST_S3_BUCKET`, `BIOQUEST_S3_ENDPOINT_URL`, `BIOQUEST_S3_ACCESS_KEY_ID`, `BIOQUEST_S3_SECRET_ACCESS_KEY` (ver sección 2); `BIOQUEST_STORAGE_BACKEND=local` lo desactiva |
 | Secreto de sesión | Sí en producción | `BIOQUEST_SECRET_KEY` |
 
 Pon también `BIOQUEST_CONTACT_EMAIL` (va en el User-Agent, como piden iNaturalist y GBIF).

@@ -20,6 +20,16 @@ services:
         sync: false
       - key: BIOQUEST_INAT_CLIENT_SECRET
         sync: false
+      # Photos and audio: the free plan's disk is erased on every restart. Fill these four with an
+      # S3-compatible bucket (Cloudflare R2, Backblaze B2, AWS S3...) to keep them. See README, section 2.
+      - key: BIOQUEST_S3_BUCKET
+        sync: false
+      - key: BIOQUEST_S3_ENDPOINT_URL
+        sync: false
+      - key: BIOQUEST_S3_ACCESS_KEY_ID
+        sync: false
+      - key: BIOQUEST_S3_SECRET_ACCESS_KEY
+        sync: false
 
 databases:
   - name: bioquest-db

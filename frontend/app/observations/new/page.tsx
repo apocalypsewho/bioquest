@@ -3,7 +3,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { ErrorBox, NeedLogin, Provenance } from "@/components/ui";
 import { api, API_URL, ApiError } from "@/lib/api";
-import { enqueue, uploadMedia, uuid } from "@/lib/offline";
+import { enqueue, UploadError, uploadMedia, uuid } from "@/lib/offline";
 import { useApp } from "@/lib/store";
 
 function NewFind() {
@@ -65,14 +65,22 @@ function NewFind() {
     try {
       if (!navigator.onLine) throw new ApiError(0, "offline");
       const o = await api("/api/observations", { method: "POST", json: { ...body(), client_uuid } });
-      await uploadMedia(o.id, media);
-      setMsg(`Saved · +${o.xp_awarded.reduce((a: number, x: any) => a + x.points, 0)} XP`);
-      then ? then(o.id) : setTimeout(() => router.push(`/observations/${o.id}`), 700);
+      let kept = "";
+      try {
+        await uploadMedia(o.id, media);
+      } catch (e) {
+        if (!(e instanceof UploadError) || !e.transient) throw e;
+        // The record is saved; keep the files on this device and let the sync queue send them later.
+        await enqueue({ client_uuid, observation: body(), media: e.remaining, obs_id: o.id });
+        kept = " · the photo could not be stored right now; it stays on this device and will upload automatically";
+      }
+      setMsg(`Saved · +${o.xp_awarded.reduce((a: number, x: any) => a + x.points, 0)} XP${kept}`);
+      then ? then(o.id) : setTimeout(() => router.push(`/observations/${o.id}`), kept ? 3000 : 700);
     } catch (e) {
       if ((e as ApiError).status === 0) {
         await enqueue({ client_uuid, observation: body(), media });
         setMsg("No connection: saved on this device. It will sync automatically when you are back online.");
-      } else setErr((e as ApiError).message);
+      } else setErr((e as Error).message);
     } finally {
       setSaving(false);
     }

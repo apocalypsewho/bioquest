@@ -41,11 +41,15 @@ class Settings(BaseSettings):
     overpass_url: str = "https://overpass-api.de/api/interpreter"
     crossref_api_base: str = "https://api.crossref.org"
 
-    # Where uploaded photos/audio go (local disk in MVP; S3 adapter in app/services/storage.py)
+    # Uploaded photos/audio (app/services/storage.py). "auto": an S3-compatible bucket when BIOQUEST_S3_BUCKET is
+    # set (Cloudflare R2, Backblaze B2, AWS S3, MinIO...), otherwise the local disk below. "local" / "s3" force one.
     storage_dir: str = str(BASE_DIR / "data" / "uploads")
-    storage_backend: str = "local"
+    storage_backend: str = "auto"
     s3_bucket: str = ""
-    s3_endpoint_url: str = ""
+    s3_endpoint_url: str = ""  # empty = AWS S3; R2: https://<account-id>.r2.cloudflarestorage.com
+    s3_access_key_id: str = ""  # empty = standard AWS variables (AWS_ACCESS_KEY_ID...) or instance role
+    s3_secret_access_key: str = ""
+    s3_region: str = ""  # empty = inferred from the endpoint (R2 → auto, B2/AWS/Wasabi → from the host name)
 
     frontend_origin: str = "http://localhost:3000"
     http_timeout_s: float = 30.0

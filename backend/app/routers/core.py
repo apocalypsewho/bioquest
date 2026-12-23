@@ -26,6 +26,7 @@ from ..services.http import UpstreamError
 from ..services.occurrence_qc import QCConfig, run_qc
 from ..services.privacy import generalise_occurrence
 from ..services.sampling import compute_gap
+from ..services.storage import public_status
 from ..services.types import DEMO, LIVE
 
 router = APIRouter(prefix="/api")
@@ -106,6 +107,7 @@ def sources():
                            label=get_landcover().label, directory=s.landcover_dir),
         "roads": {"api": s.overpass_url, "attribution": "© OpenStreetMap contributors (ODbL)"},
         "literature": {"apis": [f"{s.gbif_api_base}/literature/search", f"{s.crossref_api_base}/works"]},
+        "storage": public_status(),
     }
 
 

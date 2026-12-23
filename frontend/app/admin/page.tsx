@@ -20,6 +20,7 @@ export default function Admin() {
     <Page wide>
       <PageHeader kicker="Model & data administration" title="ADMIN" />
       {err && <ErrorBox message={err} />}
+      {o?.storage && <StoragePanel s={o.storage} />}
       {o && (
         <>
           <div className="panel grid grid-cols-2 gap-4 p-5 md:grid-cols-4">
@@ -52,5 +53,24 @@ export default function Admin() {
         </div>
       )}
     </Page>
+  );
+}
+
+/** Where uploaded photos/audio are kept, and whether the last connection check worked. */
+function StoragePanel({ s }: { s: any }) {
+  const status = s.ok === true ? <span className="text-signal">working</span>
+    : s.ok === false ? <span className="text-danger">not working</span>
+    : <span className="text-mist">checking…</span>;
+  return (
+    <div className="panel mb-6 p-5">
+      <div className="label mb-2">Photo &amp; audio storage</div>
+      <Row k="where" v={s.backend === "s3" ? "S3-compatible bucket" : s.backend === "local" ? "this server's disk" : s.backend} />
+      {s.location && <Row k="location" v={<span className="break-all">{s.location}</span>} />}
+      <Row k="status" v={status} />
+      <Row k="kept after restarts" v={s.persistent ? "yes" : <span className="text-amber">no</span>} />
+      {s.ok === false && s.detail && <p className="mt-2 break-words font-mono text-[11px] text-danger">{s.detail}</p>}
+      {s.warning && <p className="mt-2 text-xs text-amber">{s.warning}</p>}
+      {s.checked_at && <p className="mt-2 font-mono text-[10px] text-mist">checked {s.checked_at.replace("T", " ").slice(0, 16)} UTC (on every start)</p>}
+    </div>
   );
 }

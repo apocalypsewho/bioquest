@@ -22,6 +22,11 @@ services:
       BIOQUEST_CONTACT_EMAIL: ${BIOQUEST_CONTACT_EMAIL:-}
       BIOQUEST_WORLDCLIM_DIR: /app/data/worldclim
       BIOQUEST_LANDCOVER_DIR: /app/data/worldcover
+      # optional bucket for photos/audio (put the values in .env); empty = files stay in backend/data/uploads
+      BIOQUEST_S3_BUCKET: ${BIOQUEST_S3_BUCKET:-}
+      BIOQUEST_S3_ENDPOINT_URL: ${BIOQUEST_S3_ENDPOINT_URL:-}
+      BIOQUEST_S3_ACCESS_KEY_ID: ${BIOQUEST_S3_ACCESS_KEY_ID:-}
+      BIOQUEST_S3_SECRET_ACCESS_KEY: ${BIOQUEST_S3_SECRET_ACCESS_KEY:-}
     volumes: [./backend/data:/app/data]
     ports: ["8000:8000"]
     depends_on: [db]

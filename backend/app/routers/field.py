@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import math
 import os
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -40,7 +42,7 @@ from ..services.literature import get_literature
 from ..services.sampling_guide import recommendations
 from ..services.http import UpstreamError
 from ..services.privacy import public_coords
-from ..services.storage import get_storage
+from ..services.storage import NotFound, StorageError, get_storage, storage_status
 from ..services.taxonomy_ai import (
     DISCOVERY_CATEGORIES,
     EVIDENCE_LEVELS,
@@ -51,6 +53,8 @@ from ..services.taxonomy_ai import (
 from ..services.xp import XP_RULES, award
 
 router = APIRouter(prefix="/api")
+log = logging.getLogger("bioquest.field")
+STORAGE_DOWN = "Photo storage is unavailable right now, so the file was not saved. Try again later or tell the administrator."
 
 
 # ------------------------------------------------------------------ missions
@@ -425,7 +429,12 @@ async def upload_media(oid: int, file: UploadFile = File(...), user: User = Depe
         data = strip_image_metadata(data, ct)  # removes EXIF GPS so photos never undo coordinate privacy
     except ValueError as e:
         raise HTTPException(422, str(e))
-    key = get_storage().put(data, ct, ALLOWED[ct])
+    try:
+        # off the event loop: with a bucket this is a network upload
+        key = await run_in_threadpool(lambda: get_storage().put(data, ct, ALLOWED[ct]))
+    except StorageError as e:
+        log.error("photo upload for observation %s failed: %s", o.id, e)
+        raise HTTPException(503, STORAGE_DOWN)
     p = Photo(observation_id=o.id, storage_key=key, content_type=ct, kind="audio" if ct.startswith("audio") else "photo")
     db.add(p)
     db.commit()
@@ -441,7 +450,15 @@ def get_photo(pid: int, token: str = "", db: Session = Depends(get_db)):
     uid = decode_token(token) if token else None
     if o.coordinate_privacy == "private" and uid != o.user_id:
         raise HTTPException(403)
-    return Response(get_storage().get(p.storage_key), media_type=p.content_type)
+    try:
+        data = get_storage().get(p.storage_key)
+    except NotFound:
+        raise HTTPException(404, "This file is no longer stored on the server.")
+    except StorageError as e:
+        log.error("photo %s could not be read: %s", pid, e)
+        raise HTTPException(503, "Photo storage is unavailable right now.")
+    # files never change once stored (random key): browsers may keep their copy, shared caches may not
+    return Response(data, media_type=p.content_type, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.post("/ai/suggest")
@@ -528,15 +545,24 @@ async def submit_to_inat(oid: int, body: SubmitIn, user: User = Depends(current_
                                               f"Microhabitat: {o.microhabitat}" if o.microhabitat else "",
                                               "Recorded with BIOQUEST"] if x),
     }
+    # Read the photos first: if storage is down nothing is created on iNaturalist (no half-submitted record).
+    media = []
+    for p in o.photos:
+        if p.kind != "photo":
+            continue
+        try:
+            media.append((p, await run_in_threadpool(get_storage().get, p.storage_key)))
+        except NotFound:
+            log.warning("photo %s of observation %s is missing from storage; submitted without it", p.id, o.id)
+        except StorageError as e:
+            log.error("photo %s could not be read for iNaturalist: %s", p.id, e)
+            raise HTTPException(503, "Photo storage is unavailable right now; nothing was sent to iNaturalist.")
     try:
         jwt = await hub.inat.api_jwt(acc.access_token)
         res = await hub.inat.create_observation(jwt, payload)
         inat_id = res.get("id") or (res.get("results") or [{}])[0].get("id")
-        storage = get_storage()
-        for p in o.photos:
-            if p.kind == "photo":
-                await hub.inat.upload_photo(jwt, inat_id, os.path.basename(p.storage_key), storage.get(p.storage_key),
-                                            p.content_type)
+        for p, data in media:
+            await hub.inat.upload_photo(jwt, inat_id, os.path.basename(p.storage_key), data, p.content_type)
     except UpstreamError as e:
         raise HTTPException(502, e.detail)
     o.inat_observation_id = inat_id
@@ -850,6 +876,7 @@ def admin_overview(user: User = Depends(current_user), db: Session = Depends(get
     from ..models import Occurrence
 
     return {
+        "storage": storage_status(),
         "users": db.scalar(select(func.count(User.id))),
         "observations": db.scalar(select(func.count(Observation.id))),
         "occurrences_cached": db.scalar(select(func.count(Occurrence.id))),
