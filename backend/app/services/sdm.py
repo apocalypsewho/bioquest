@@ -94,7 +94,7 @@ def _make(algo: str, n_pres: int, seed: int):
                                   random_state=seed)
     if algo == "random_forest":
         return RandomForestClassifier(n_estimators=300, min_samples_leaf=2, max_features="sqrt", oob_score=True,
-                                      class_weight="balanced_subsample", n_jobs=2, random_state=seed)
+                                      class_weight="balanced_subsample", n_jobs=1, random_state=seed)
     if algo == "glm":
         return make_pipeline(StandardScaler(), PolynomialFeatures(degree=2, include_bias=False),
                              LogisticRegression(class_weight="balanced", C=1.0, max_iter=3000))

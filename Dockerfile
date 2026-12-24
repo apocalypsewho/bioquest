@@ -33,6 +33,6 @@ COPY backend/ backend/
 COPY --from=web /web /app/frontend
 COPY start.sh ./
 RUN chmod +x start.sh && mkdir -p backend/data
-ENV PORT=10000 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2
+ENV PORT=10000 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 EXPOSE 10000
 CMD ["./start.sh"]

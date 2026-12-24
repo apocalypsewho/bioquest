@@ -64,7 +64,7 @@ async def resolve_counterparts(key: str, mode: str) -> tuple[TaxonRecord | None,
     return t, keys, errors
 
 
-async def occurrences(key: str, mode: str, max_per_source: int = 2000) -> dict:
+async def occurrences(key: str, mode: str, max_per_source: int = 1500) -> dict:
     t, keys, errors = await resolve_counterparts(key, mode)
     if not t:
         return {"taxon": None, "keys": keys, "records": [], "errors": errors or [{"service": "BIOQUEST",
