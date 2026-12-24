@@ -57,6 +57,8 @@ class OccurrenceRecord:
     coordinates_obscured: bool = False
     issues: list[str] = field(default_factory=list)  # GBIF interpretation issues
     references: Optional[str] = None
+    # GBIF: distance to the nearest country/province centroid of GBIF's centroid catalogue (only set when close)
+    distance_from_centroid_m: Optional[float] = None
     # Cross-source link (GBIF record that mirrors an iNaturalist observation)
     inat_observation_id: Optional[str] = None
     provenance: str = LIVE

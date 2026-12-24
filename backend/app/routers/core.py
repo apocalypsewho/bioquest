@@ -201,6 +201,7 @@ async def qc_occurrences(key: str, mode: str, expected_countries: list[str]):
     cfg = QCConfig(target_keys={k: v for k, v in data["keys"].items()}, target_rank=t.rank,
                    expected_countries=expected_countries)
     summary = run_qc(data["records"], cfg)
+    summary["notes"] = hub.truncation_warnings(data.get("source_info", {})) + summary["notes"]
     return data, summary
 
 

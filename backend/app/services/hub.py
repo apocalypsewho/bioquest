@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 
 from .demo import DemoDataProvider
-from .gbif import GBIFService
+from .gbif import SHUFFLE_SEED, GBIFService
 from .http import UpstreamError
 from .inaturalist import INaturalistService
 from .types import DEMO, LIVE, OccurrenceRecord, TaxonRecord
@@ -64,7 +64,7 @@ async def resolve_counterparts(key: str, mode: str) -> tuple[TaxonRecord | None,
     return t, keys, errors
 
 
-async def occurrences(key: str, mode: str, max_per_source: int = 900) -> dict:
+async def occurrences(key: str, mode: str, max_per_source: int = 2000) -> dict:
     t, keys, errors = await resolve_counterparts(key, mode)
     if not t:
         return {"taxon": None, "keys": keys, "records": [], "errors": errors or [{"service": "BIOQUEST",
@@ -77,7 +77,8 @@ async def occurrences(key: str, mode: str, max_per_source: int = 900) -> dict:
         return {"taxon": t, "keys": keys, "records": recs, "errors": errors, "source_info": info, "provenance": DEMO}
     tasks = {}
     if "inat" in keys:
-        tasks["inat"] = _safe(inat.observations(keys["inat"].split(":")[1], max_records=max_per_source), errors,
+        tasks["inat"] = _safe(inat.observations(keys["inat"].split(":")[1], max_records=max_per_source,
+                                                random_sample=True), errors,
                               "iNaturalist")
     if "gbif" in keys:
         tasks["gbif"] = _safe(gbif.occurrences(keys["gbif"].split(":")[1], max_records=max_per_source), errors, "GBIF")
@@ -86,12 +87,14 @@ async def occurrences(key: str, mode: str, max_per_source: int = 900) -> dict:
         r, total = done["inat"]
         recs += r
         info["inaturalist"] = {"fetched": len(r), "total_georeferenced": total,
-                               "truncated": total > len(r)}
+                               "truncated": total > len(r),
+                               "sampling": "random (order_by=random)" if total > len(r) else "all records"}
     if done.get("gbif"):
         r, total, no_coord = done["gbif"]
         recs += r
         info["gbif"] = {"fetched": len(r), "total_with_coordinates": total, "without_coordinates": no_coord,
-                        "truncated": total > len(r), "note": gbif.download_note if total > len(r) else None}
+                        "truncated": total > len(r), "note": gbif.download_note if total > len(r) else None,
+                        "sampling": f"random (shuffle seed {SHUFFLE_SEED})" if total > len(r) else "all records"}
     return {"taxon": t, "keys": keys, "records": recs, "errors": errors, "source_info": info, "provenance": LIVE}
 
 
@@ -149,3 +152,14 @@ async def target_group_points(key: str, mode: str, bbox, max_records: int = 3000
                     "source": f"GBIF records of {rank} {label} in the extent ({len(recs)} of {total})",
                     "errors": errors}
     return {"points": [], "source": "", "errors": errors}
+
+
+def truncation_warnings(source_info: dict) -> list[str]:
+    out = []
+    for name, i in (source_info or {}).items():
+        if i.get("truncated"):
+            total = i.get("total_with_coordinates") or i.get("total_georeferenced")
+            out.append(f"{name}: {i['fetched']} of {total} georeferenced records were used, a {i.get('sampling', 'partial')} "
+                       "sample (API page limit). A random sample keeps the geographic pattern but can miss rare, "
+                       "isolated records. For publication, use a GBIF download (DOI) of all records.")
+    return out

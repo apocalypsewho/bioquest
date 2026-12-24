@@ -5,16 +5,24 @@ Nothing is deleted: EXCLUDED records stay visible (greyed) in the UI and in expo
 
 Checks are inspired by CoordinateCleaner (Zizka et al. 2019, Methods Ecol Evol 10:744) and
 GBIF interpretation flags (https://gbif.github.io/gbif-api/apidocs/org/gbif/api/vocabulary/OccurrenceIssue.html).
-Country check: offline reverse geocoding with `reverse_geocoder` (GeoNames cities ≥1000 inhabitants, bundled
-with the package): each record gets the country of its nearest GeoNames place. This fills the country of
-records that have none (e.g. iNaturalist) and flags a mismatch with the reported country as QUESTIONABLE
-(nearest-place is not a border polygon, so it can be wrong close to borders; never EXCLUDED on this alone).
-Country-centroid, capital, institution and sea/land tests need reference layers that are NOT bundled;
-they are reported as "not run" in the summary.
+Reference-layer tests (offline, see services/gazetteer.py). Each is reported in the summary as run / NOT RUN:
+- country: country of the nearest GeoNames place (≥1000 inhabitants). Fills the country of records that have
+  none (e.g. iNaturalist) and flags a mismatch with the reported country as QUESTIONABLE (nearest place is not a
+  border polygon, so it can be wrong near borders; never EXCLUDED on this alone).
+- centroid: GBIF's distanceFromCentroidInMeters (GBIF centroid catalogue of countries and provinces); records
+  within `centroid_m` are QUESTIONABLE. Only GBIF records carry this field.
+- capital: within `capital_km` of the GeoNames point of a national capital → QUESTIONABLE. CoordinateCleaner
+  uses 10 km; 1 km is used here so genuine urban records are not mass-flagged. Records whose reported
+  uncertainty is small (< 100 m, i.e. a GPS fix) are not flagged.
+- sea: the point and its 8 neighbouring 1-km cells are all ocean in the GLOBE land mask → QUESTIONABLE
+  (coastal records are not flagged). If most records fall at sea the taxon is treated as marine and the test is
+  not applied.
+- institution (records at herbaria/museums/zoos): NOT RUN — no offline institution gazetteer is bundled.
 """
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Optional
@@ -57,6 +65,9 @@ class QCConfig:
     outlier_min_records: int = 7
     thin_res_deg: Optional[float] = None
     country_check: bool = True
+    centroid_m: float = 1000
+    capital_km: float = 1.0
+    sea_check: bool = True
 
 
 def _decimals(x: float) -> int:
@@ -130,50 +141,127 @@ def run_qc(records: list[OccurrenceRecord], cfg: QCConfig) -> dict:
             if RANK_LEVEL.get(r.taxon_rank, 9) < RANK_LEVEL.get(cfg.target_rank, 0):
                 _flag(r, "QUESTIONABLE", f"identified only to {r.taxon_rank}")
 
-    summary_notes = ["country-centroid, capital, institution and sea/land tests not run (gazetteer layers not bundled)"]
-    summary_notes.append(_country_check(records) if cfg.country_check else "country check disabled")
+    tests: list[dict] = []
+    tests.append(_country_check(records) if cfg.country_check else _test("country", False, "disabled"))
+    tests.append(_centroid_check(records, cfg))
+    tests.append(_capital_check(records, cfg))
+    tests.append(_sea_check(records) if cfg.sea_check else _test("sea", False, "disabled"))
+    tests.append(_test("institution", False, "no offline gazetteer of herbaria/museums/zoos is bundled; check "
+                                             "specimen records at institution coordinates manually"))
     if cfg.expected_countries:
         exp = {c.upper() for c in cfg.expected_countries}
+        n = 0
         for r in records:
             cc = r.country_code or r.derived_country_code
             if r.lat is not None and cc and cc.upper() not in exp:
                 _flag(r, "QUESTIONABLE", f"outside expected countries ({cc})")
+                n += 1
+        tests.append(_test("expected_countries", True, f"{n} records outside {sorted(exp)}"))
     else:
-        summary_notes.append("expected-country check not run (no expected countries set)")
+        tests.append(_test("expected_countries", False, "no expected countries set"))
+    summary_notes = [t["note"] for t in tests]
 
     _mark_duplicates(records)
     _mark_outliers(records, cfg)
     if cfg.thin_res_deg:
         _thin(records, cfg.thin_res_deg)
-    return summarise(records, summary_notes)
+    out = summarise(records, summary_notes)
+    out["tests"] = tests
+    out["tests_not_run"] = [t["test"] for t in tests if not t["run"]]
+    return out
 
 
-def _country_check(records: list[OccurrenceRecord]) -> str:
-    pts = [r for r in records if r.lat is not None and r.lon is not None and r.qc_status != "EXCLUDED"]
+def _test(name: str, run: bool, detail: str) -> dict:
+    return {"test": name, "run": run, "detail": detail,
+            "note": f"{name} test: {detail}" if run else f"{name} test NOT RUN: {detail}"}
+
+
+def _active(records):
+    return [r for r in records if r.lat is not None and r.lon is not None and r.qc_status != "EXCLUDED"]
+
+
+def _centroid_check(records, cfg: QCConfig) -> dict:
+    gb = [r for r in _active(records) if r.source == "gbif"]
+    n = 0
+    for r in gb:
+        if r.distance_from_centroid_m is not None and r.distance_from_centroid_m <= cfg.centroid_m:
+            n += 1
+            _flag(r, "QUESTIONABLE", f"within {r.distance_from_centroid_m:.0f} m of a country/province centroid "
+                                     "(GBIF centroid catalogue): possibly georeferenced to the centroid")
+    others = len(_active(records)) - len(gb)
+    detail = f"{len(gb)} GBIF records checked (≤ {cfg.centroid_m:.0f} m), {n} flagged"
+    if others:
+        detail += f"; {others} non-GBIF records not checked (field only provided by GBIF)"
+    return _test("centroid", True, detail) if gb else _test("centroid", False, "no GBIF records to check")
+
+
+def _capital_check(records, cfg: QCConfig) -> dict:
+    from .gazetteer import capitals
+    from .geo import haversine_km as hk
+
+    caps = capitals()
+    if caps is None:
+        return _test("capital", False, "capitals table missing")
+    iso, name, clat, clon = caps
+    pts = _active(records)
+    n = 0
+    for r in pts:
+        d = hk(r.lat, r.lon, clat, clon)
+        i = int(np.argmin(d))
+        if d[i] <= cfg.capital_km and not (r.uncertainty_m is not None and r.uncertainty_m < 100):
+            n += 1
+            _flag(r, "QUESTIONABLE", f"within {d[i] * 1000:.0f} m of the capital {name[i]} ({iso[i]}): possibly "
+                                     "georeferenced to the capital, or a genuine urban record")
+    return _test("capital", True, f"{len(pts)} records checked (≤ {cfg.capital_km:g} km of {len(iso)} national "
+                                  f"capitals), {n} flagged")
+
+
+def _sea_check(records) -> dict:
+    from .gazetteer import ocean_within
+
+    pts = _active(records)
     if not pts:
-        return "country check: no records with coordinates"
-    try:
-        import reverse_geocoder as rg
-    except ImportError:
-        return "country check not run (reverse_geocoder not installed)"
-    import contextlib
-    import io
+        return _test("sea", False, "no records with coordinates")
+    sea = ocean_within([r.lat for r in pts], [r.lon for r in pts])
+    if sea is None:
+        return _test("sea", False, "land mask not installed (scripts/build_land_mask.py)")
+    frac = float(sea.mean())
+    if frac > 0.5:
+        return _test("sea", True, f"{sea.sum()} of {len(pts)} records at sea (>50%): taxon treated as marine, "
+                                  "nothing flagged")
+    for r, s_ in zip(pts, sea):
+        if s_:
+            _flag(r, "QUESTIONABLE", "in the sea, >1 km from the coast (GLOBE 1-km land mask): coordinate error, or "
+                                     "a marine/at-sea record")
+    return _test("sea", True, f"{len(pts)} records checked, {int(sea.sum())} at sea >1 km offshore flagged")
 
-    with contextlib.redirect_stdout(io.StringIO()):
-        hits = rg.search([(r.lat, r.lon) for r in pts], mode=1)
+
+def _country_check(records: list[OccurrenceRecord]) -> dict:
+    from .gazetteer import nearest_country
+
+    pts = _active(records)
+    if not pts:
+        return _test("country", False, "no records with coordinates")
+    ccs = nearest_country([r.lat for r in pts], [r.lon for r in pts])
+    if ccs is None:
+        return _test("country", False, "GeoNames table (reverse_geocoder package) not installed")
     mism = filled = 0
-    for r, h in zip(pts, hits):
-        r.derived_country_code = h.get("cc") or None
-        if not r.derived_country_code:
+    for r, cc in zip(pts, ccs):
+        r.derived_country_code = cc
+        if not cc:
             continue
         if not r.country_code:
             filled += 1
-        elif r.country_code.upper() != r.derived_country_code.upper():
+        elif r.source == "gbif":
+            # GBIF already tests the reported country against country polygons (COUNTRY_COORDINATE_MISMATCH,
+            # handled above); nearest-place gives false mismatches along borders such as the Andes (CL/AR).
+            continue
+        elif r.country_code.upper() != cc.upper():
             mism += 1
             _flag(r, "QUESTIONABLE", f"reported country {r.country_code} but nearest GeoNames place is in "
-                                     f"{r.derived_country_code} (offline check; can be wrong near borders)")
-    return (f"country check (offline, nearest GeoNames place): {len(pts)} records checked, {filled} without "
-            f"reported country assigned one, {mism} mismatches flagged")
+                                     f"{cc} (offline check; can be wrong near borders)")
+    return _test("country", True, f"nearest GeoNames place: {len(pts)} records checked, {filled} without reported "
+                                  f"country assigned one, {mism} mismatches flagged (GBIF records: GBIF's own polygon check is used instead)")
 
 
 def _mark_duplicates(records: list[OccurrenceRecord]):
@@ -202,8 +290,11 @@ def _mark_outliers(records: list[OccurrenceRecord], cfg: QCConfig):
         return
     lat = np.array([r.lat for r in pool])
     lon = np.array([r.lon for r in pool])
-    d = haversine_km(lat[:, None], lon[:, None], lat[None, :], lon[None, :])
-    mean_d = d.sum(1) / (len(pool) - 1)
+    # Row blocks keep memory at O(N·block) instead of an N×N matrix (N=6000 would need >1 GB).
+    mean_d = np.empty(len(pool))
+    for i in range(0, len(pool), 256):
+        mean_d[i:i + 256] = haversine_km(lat[i:i + 256, None], lon[i:i + 256, None], lat[None, :],
+                                         lon[None, :]).sum(1) / (len(pool) - 1)
     q1, q3 = np.percentile(mean_d, [25, 75])
     lim = q3 + cfg.outlier_multiplier * (q3 - q1)
     for r, m in zip(pool, mean_d):
@@ -233,7 +324,7 @@ def summarise(records: list[OccurrenceRecord], notes: list[str] | None = None) -
         counts[r.qc_status] += 1
         by_source[r.source][r.qc_status] += 1
         for reason in r.qc_reasons:
-            reasons[reason.split("] ", 1)[-1].split(" (")[0]] += 1
+            reasons[re.sub(r"\d+(\.\d+)?", "N", reason.split("] ", 1)[-1].split(" (")[0])] += 1
     return {
         "total": len(records),
         "VALID": counts["VALID"],
