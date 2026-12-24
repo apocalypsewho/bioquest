@@ -6,7 +6,7 @@ services:
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /api/sources
+    healthCheckPath: /api/health
     envVars:
       - key: BIOQUEST_SECRET_KEY
         generateValue: true
