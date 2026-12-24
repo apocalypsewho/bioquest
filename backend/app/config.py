@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     env_provider: str = "demo"
     worldclim_dir: str = str(BASE_DIR / "data" / "worldclim")
     landcover_dir: str = str(BASE_DIR / "data" / "worldcover")
+    # Bit-packed GLOBE land/sea mask for the QC sea test (built by scripts/build_land_mask.py)
+    landmask_dir: str = str(BASE_DIR / "data" / "landmask")
     # OpenStreetMap Overpass API for distance to roads/trails (https://wiki.openstreetmap.org/wiki/Overpass_API)
     overpass_url: str = "https://overpass-api.de/api/interpreter"
     crossref_api_base: str = "https://api.crossref.org"

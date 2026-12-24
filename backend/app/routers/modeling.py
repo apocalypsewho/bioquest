@@ -6,6 +6,9 @@ Celery/RQ task — the ModelRun row already carries status, so the API contract 
 from __future__ import annotations
 
 import asyncio
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,7 +22,7 @@ from ..models import ModelRun, Prediction, User
 from ..services.environment import NotConfigured, get_provider
 from ..services.explore import species_zone
 from ..services.geo import Grid
-from ..services.hub import target_group_points
+from ..services.hub import target_group_points, truncation_warnings
 from ..services.sdm import DistributionModelService, SDMConfig
 from ..services.types import MODEL
 from .core import qc_occurrences
@@ -27,6 +30,30 @@ from .core import qc_occurrences
 router = APIRouter(prefix="/api/models")
 svc = DistributionModelService()
 _tasks: set = set()
+# One model fit at a time: each fit holds the environmental stack, the background and the fitted models in RAM,
+# and the free server has 512 MB. Further runs wait in the queue (status "running") instead of crashing the server.
+_fit_slot = asyncio.Semaphore(1)
+_pool: ProcessPoolExecutor | None = None
+
+
+def _fit_in_child(records, provider, cfg):
+    return DistributionModelService().run(records, provider, cfg)
+
+
+async def _fit(records, provider, cfg):
+    """Fit in a separate, short-lived process: scikit-learn, elapid and pygam (~180 MB) and the fit's own memory
+    are returned to the system when it ends, and if the fit runs out of memory only that process dies, not the API."""
+    global _pool
+    if _pool is None:
+        _pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"),
+                                    max_tasks_per_child=1)
+    try:
+        return await asyncio.get_running_loop().run_in_executor(_pool, _fit_in_child, records, provider, cfg)
+    except BrokenProcessPool:
+        _pool = None
+        raise RuntimeError("the model process was stopped, most likely because it ran out of memory (the free "
+                           "server has 512 MB). Try a smaller extent or fewer records.") from None
+
 
 
 class ModelIn(BaseModel):
@@ -76,9 +103,12 @@ async def _execute(run_id: int, body: ModelIn):
                 tg_errors = []
         else:
             tg_errors = []
-        res = await asyncio.to_thread(svc.run, data["records"], provider, cfg)
+        async with _fit_slot:
+            res = await _fit(data["records"], provider, cfg)
         run.status = res.status
-        run.warnings = res.warnings + tg_errors + ([res.message] if res.message else [])
+        qc_not_run = [f"QC test not run: {t['test']} ({t['detail']})" for t in summary.get("tests", []) if not t["run"]]
+        run.warnings = (res.warnings + tg_errors + truncation_warnings(data.get("source_info", {})) + qc_not_run
+                        + ([res.message] if res.message else []))
         run.metrics = {"mode": body.mode, **res.metrics, "used_points": res.used_points[:2000]}
         run.variables = res.variables
         run.n_occurrences_used = res.n_used

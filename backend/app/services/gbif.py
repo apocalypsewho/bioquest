@@ -17,6 +17,7 @@ from .types import LIVE, OccurrenceRecord, TaxonRecord
 
 INAT_RESEARCH_GRADE_DATASET = "50c9509d-22c7-4a22-a47d-8c48425ef4a7"
 RANKS = ["kingdom", "phylum", "class", "order", "family", "genus", "species"]
+SHUFFLE_SEED = 42  # fixed so the same request returns the same random sample (reproducible)
 
 
 class GBIFService:
@@ -89,6 +90,7 @@ class GBIFService:
                                    or o.get("basisOfRecord") == "LIVING_SPECIMEN") or None,
             issues=o.get("issues") or [],
             references=o.get("references"),
+            distance_from_centroid_m=o.get("distanceFromCentroidInMeters"),
             inat_observation_id=inat_id,
             provenance=LIVE,
         )
@@ -101,10 +103,15 @@ class GBIFService:
         year: Optional[str] = None,  # "2000,2024"
         country: Optional[str] = None,
         max_records: int = 900,
+        shuffle_seed: Optional[int] = None,
     ) -> tuple[list[OccurrenceRecord], int, int]:
-        """Returns (records with coordinates, total with coordinates, total WITHOUT coordinates)."""
+        """Returns (records with coordinates, total with coordinates, total WITHOUT coordinates).
+
+        shuffle_seed defaults to SHUFFLE_SEED: GBIF then returns the records in a reproducible RANDOM order, so a
+        truncated download is a random sample of all records instead of the first ones in index order (which
+        cluster by dataset)."""
         params = {"taxonKey": taxon_key, "hasCoordinate": "true", "limit": 300, "year": year, "country": country,
-                  "occurrenceStatus": "PRESENT"}
+                  "occurrenceStatus": "PRESENT", "shuffle": shuffle_seed or SHUFFLE_SEED}
         if bbox:
             params["decimalLongitude"] = f"{bbox[0]},{bbox[2]}"
             params["decimalLatitude"] = f"{bbox[1]},{bbox[3]}"

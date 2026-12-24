@@ -16,6 +16,12 @@ from .http import ThrottledClient, UpstreamError
 from .types import LIVE, OccurrenceRecord, TaxonRecord
 
 RANKS = ["kingdom", "phylum", "class", "order", "family", "genus", "species"]
+# Bulk observation pages use API v2 with an explicit field list: a v1 page of 200 observations is ~16 MB of JSON
+# (identifications, comments, full taxon objects...) and parsing it costs >100 MB of RAM; the same page with
+# only these fields is ~0.2 MB. https://api.inaturalist.org/v2/docs/
+OBS_FIELDS = ("id,uri,geojson,observed_on,observed_on_details.year,positional_accuracy,public_positional_accuracy,"
+              "obscured,geoprivacy,taxon_geoprivacy,captive,quality_grade,user.login,photos.url,"
+              "taxon.id,taxon.name,taxon.rank,taxon.ancestor_ids")
 
 
 def _medium(url: Optional[str]) -> Optional[str]:
@@ -30,6 +36,8 @@ class INaturalistService:
         self.s = s
         self.api = ThrottledClient("iNaturalist", s.inat_api_base, s.inat_min_interval_s)
         self.web = ThrottledClient("iNaturalist", s.inat_web_base, s.inat_min_interval_s)
+        # v2 goes through the same throttled client (absolute URL) so both versions share the 1 req/s budget
+        self.v2_observations = s.inat_api_base.rstrip("/").removesuffix("/v1") + "/v2/observations"
 
     # ---------- taxa ----------
     def _taxon(self, t: dict) -> TaxonRecord:
@@ -116,8 +124,12 @@ class INaturalistService:
         quality_grade: Optional[str] = None,
         max_records: int = 600,
         newest_first: bool = False,
+        random_sample: bool = False,
     ) -> tuple[list[OccurrenceRecord], int]:
-        """Georeferenced observations. Uses id_above paging (recommended for deep result sets)."""
+        """Georeferenced observations. Uses id_above paging (recommended for deep result sets).
+
+        random_sample=True: when there are more than `max_records`, return a RANDOM subset instead of the oldest
+        ones (order_by=random; each page is an independent random draw, so pages are de-duplicated by id)."""
         params = {
             "taxon_id": taxon_id,
             "geo": "true",
@@ -127,6 +139,7 @@ class INaturalistService:
             "d1": d1,
             "d2": d2,
             "quality_grade": quality_grade,
+            "fields": OBS_FIELDS,
         }
         if bbox:
             params.update(swlng=bbox[0], swlat=bbox[1], nelng=bbox[2], nelat=bbox[3])
@@ -134,8 +147,13 @@ class INaturalistService:
         total = 0
         cursor = None
         cursor_key = "id_below" if newest_first else "id_above"
+        if random_sample:
+            first = await self.api.get(self.v2_observations, **{**params, "per_page": 0})
+            total = int(first.get("total_results", 0))
+            if total > max_records:
+                return await self._random_observations(params, taxon_id, max_records), total
         while len(out) < max_records:
-            data = await self.api.get("observations", **params, **{cursor_key: cursor})
+            data = await self.api.get(self.v2_observations, **params, **{cursor_key: cursor})
             total = data.get("total_results", 0)
             results = data.get("results", [])
             if not results:
@@ -146,6 +164,21 @@ class INaturalistService:
             if len(results) < 200:
                 break
         return out[:max_records], total
+
+    async def _random_observations(self, params: dict, taxon_id, max_records: int) -> list[OccurrenceRecord]:
+        key = f"inat:{taxon_id}" if taxon_id else "inat:any"
+        seen: dict[str, OccurrenceRecord] = {}
+        p = {**params, "order_by": "random"}
+        p.pop("order", None)
+        # Pages overlap a little (~5%); stop when enough unique records or after 2x the pages needed.
+        max_pages = 2 * -(-max_records // 200)
+        for page in range(1, max_pages + 1):
+            data = await self.api.get(self.v2_observations, **p, page=page)
+            for o in data.get("results", []):
+                seen.setdefault(str(o["id"]), self._occurrence(o, key))
+            if len(seen) >= max_records or not data.get("results"):
+                break
+        return list(seen.values())[:max_records]
 
     async def count(self, **params) -> int:
         data = await self.api.get("observations", per_page=0, **params)

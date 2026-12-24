@@ -25,13 +25,9 @@ import time
 import warnings as pywarnings
 from dataclasses import dataclass, field
 
+import importlib.util
+
 import numpy as np
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import confusion_matrix, roc_auc_score
-from sklearn.model_selection import train_test_split
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import PolynomialFeatures, StandardScaler
 
 from .environment import EnvironmentalDataProvider
 from .geo import Grid
@@ -42,19 +38,10 @@ LOW_OCCURRENCES = 25
 MAX_CELLS = 40_000
 INSUFFICIENT_MSG = "Insufficient occurrence data for reliable model."
 
-try:
-    import elapid  # noqa: F401
-
-    HAS_ELAPID = True
-except Exception:  # pragma: no cover
-    HAS_ELAPID = False
-
-try:
-    import pygam  # noqa: F401
-
-    HAS_PYGAM = True
-except Exception:  # pragma: no cover
-    HAS_PYGAM = False
+# scikit-learn, elapid (pulls geopandas/pandas) and pygam cost ~180 MB of RAM once imported, so they are only
+# imported when a model actually runs; the free server has 512 MB for the API and the web app together.
+HAS_ELAPID = importlib.util.find_spec("elapid") is not None
+HAS_PYGAM = importlib.util.find_spec("pygam") is not None
 
 
 @dataclass
@@ -92,6 +79,11 @@ class SDMResult:
 # ---------------------------------------------------------------------------- models
 
 def _make(algo: str, n_pres: int, seed: int):
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import PolynomialFeatures, StandardScaler
+
     if algo == "maxent":
         if not HAS_ELAPID:
             raise RuntimeError("MaxEnt unavailable: install 'elapid'")
@@ -102,7 +94,7 @@ def _make(algo: str, n_pres: int, seed: int):
                                   random_state=seed)
     if algo == "random_forest":
         return RandomForestClassifier(n_estimators=300, min_samples_leaf=2, max_features="sqrt", oob_score=True,
-                                      class_weight="balanced_subsample", n_jobs=-1, random_state=seed)
+                                      class_weight="balanced_subsample", n_jobs=2, random_state=seed)
     if algo == "glm":
         return make_pipeline(StandardScaler(), PolynomialFeatures(degree=2, include_bias=False),
                              LogisticRegression(class_weight="balanced", C=1.0, max_iter=3000))
@@ -142,7 +134,11 @@ class _GAM:
         return np.c_[1 - p, p]
 
 
-def _predict(model, algo: str, X: np.ndarray) -> np.ndarray:
+def _predict(model, algo: str, X: np.ndarray, chunk: int = 4000) -> np.ndarray:
+    # In chunks: MaxEnt expands each row into hundreds of hinge/product features, so predicting 40,000 cells at
+    # once needs several hundred MB.
+    if len(X) > chunk:
+        return np.concatenate([_predict(model, algo, X[i:i + chunk], chunk) for i in range(0, len(X), chunk)])
     if algo == "maxent":
         return np.asarray(model.predict(X), dtype=float)
     return model.predict_proba(X)[:, 1]
@@ -176,6 +172,8 @@ def _best_tss_threshold(y, p) -> tuple[float, float]:
 
 
 def _evaluate(y, p, t):
+    from sklearn.metrics import confusion_matrix, roc_auc_score
+
     pred = (p >= t).astype(int)
     tn, fp, fn, tp = confusion_matrix(y, pred, labels=[0, 1]).ravel()
     sens = tp / max(tp + fn, 1)
@@ -287,6 +285,9 @@ class DistributionModelService:
                                     "target-group records; fell back to random background.")
         bg = cand[rng.choice(len(cand), nb, replace=False, p=weights_bg)]
         res.n_background = nb
+        if nb < 1000:
+            res.warnings.append(f"Only {nb} background cells (fewer than 1000): model fits and AUC/TSS are unstable. "
+                                "Use a larger extent or a finer resolution.")
         if weights_bg is not None:
             res.metrics["background"] = {"method": "target_group", "source": cfg.bias_source,
                                          "n_bias_records": len(cfg.bias_points or [])}
@@ -344,6 +345,8 @@ class DistributionModelService:
                 m = _fit(algo, X[tr], y[tr], cfg.seed)
                 t, _ = _best_tss_threshold(y[tr], _train_pred(m, algo, X[tr]))
                 fold_metrics.append(_evaluate(y[te], _predict(m, algo, X[te]), t))
+            from sklearn.model_selection import train_test_split
+
             Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.3, stratify=y, random_state=cfg.seed)
             m = _fit(algo, Xtr, ytr, cfg.seed)
             t, _ = _best_tss_threshold(ytr, _train_pred(m, algo, Xtr))

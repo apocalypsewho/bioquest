@@ -35,7 +35,7 @@ async def test_search_merges_sources():
 async def test_occurrences_qc_and_cross_source_dedup():
     respx.get(f"{INAT}/taxa/900001").mock(return_value=httpx.Response(200, json=F.INAT_TAXON))
     respx.get(f"{GBIF}/species/match").mock(return_value=httpx.Response(200, json=F.GBIF_MATCH))
-    obs_route = respx.get(f"{INAT}/observations").mock(return_value=httpx.Response(200, json=F.INAT_OBSERVATIONS))
+    obs_route = respx.get(INAT.replace("/v1", "/v2") + "/observations").mock(return_value=httpx.Response(200, json=F.INAT_OBSERVATIONS))
 
     def gbif_occ(request):
         if request.url.params.get("hasCoordinate") == "false":

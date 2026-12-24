@@ -225,7 +225,14 @@ Cada elemento de la UI lleva etiqueta: **LIVE DATA**, **DEMO DATA**, **MODEL OUT
 - La salida de los modelos es **idoneidad ambiental relativa** (presencia-fondo), no probabilidad de ocurrencia. AUC/TSS se calculan contra puntos de fondo, no ausencias reales.
 - Corrección de sesgo con fondo **target-group** (por defecto en la UI): asume que el grupo de referencia (familia en GBIF) se muestreó con el mismo sesgo que la especie. Si hay <20 celdas con registros del grupo, se usa fondo aleatorio y se avisa. El adelgazamiento espacial (1 registro/celda) se mantiene.
 - GAM (pygam): un spline penalizado por variable; si el ajuste no converge, se aumenta el suavizado (λ) automáticamente.
-- Chequeo de país: usa el lugar GeoNames (≥1000 hab.) más cercano, no polígonos de fronteras; cerca de una frontera puede equivocarse, por eso solo marca QUESTIONABLE. Las pruebas de centroides de país, capitales, instituciones y mar/tierra **siguen sin ejecutarse** (se informa en el resumen QC).
+- Control de calidad (cada prueba aparece en el resumen QC como ejecutada o **NO EJECUTADA**):
+  - País: lugar GeoNames (≥1000 hab.) más cercano; rellena el país de registros sin él. Para registros GBIF se usa el chequeo de polígonos del propio GBIF (el de lugar más cercano daba falsos avisos en fronteras como los Andes).
+  - Centroides: campo `distanceFromCentroidInMeters` de GBIF (≤1 km → QUESTIONABLE). Solo registros GBIF.
+  - Capitales: ≤1 km del punto GeoNames de una capital nacional → QUESTIONABLE, salvo registros con GPS (<100 m de incertidumbre).
+  - Mar: el punto y sus 8 celdas vecinas de 1 km son mar en la máscara GLOBE → QUESTIONABLE. Si >50 % de los registros están en el mar, el taxón se trata como marino y no se marca.
+  - Instituciones (herbarios, museos, zoológicos): **no se ejecuta** (no hay gazetteer offline).
+- Descargas grandes: se usan hasta 2000 registros por fuente. Si hay más, es una **muestra aleatoria** reproducible (GBIF `shuffle`, iNaturalist `order_by=random`) y el resumen QC y el modelo lo avisan. Para publicar, usa una descarga GBIF con DOI.
+- En el servidor gratuito (512 MB): WorldClim 10m y la máscara de mar vienen dentro de la imagen; los modelos corren de uno en uno en un proceso aparte.
 - Con <10 celdas ocupadas tras el QC: *“Insufficient occurrence data for reliable model.”* y no se genera mapa.
 - Resolución por defecto 10′ (~18 km) con WorldClim 10m; para microendemismos conviene 30″ (más memoria y tiempo).
 - El esfuerzo de muestreo en LIVE se estima con una muestra (hasta 1000 observaciones recientes de iNaturalist en el área): sirve para patrones relativos, no absolutos.

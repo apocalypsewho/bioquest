@@ -32,14 +32,18 @@ def rec(i, lat, lon, **kw):
 
 
 def test_country_check_flags_mismatch_and_fills_missing():
-    recs = [rec(1, -12.0464, -77.0428, country_code="BO"),  # Lima reported as Bolivia
+    recs = [rec(1, -12.0464, -77.0428, country_code="BO"),  # Lima reported as Bolivia (field record)
             rec(2, -12.1211, -77.0297),                       # no country → derived PE
             rec(3, -16.4897, -68.1193, country_code="BO")]    # La Paz, consistent
+    recs[0].source = "user"  # GBIF records rely on GBIF's own polygon check instead
     s = run_qc(recs, QCConfig())
     assert recs[0].qc_status == "QUESTIONABLE" and "nearest GeoNames place is in PE" in recs[0].qc_reasons[0]
     assert recs[1].derived_country_code == "PE" and recs[1].qc_status == "VALID"
     assert recs[2].qc_status == "VALID"
-    assert any("country check" in n for n in s["notes"])
+    assert any(n.startswith("country test:") for n in s["notes"])
+    g = [rec(5, -12.0464, -77.0428, country_code="BO")]
+    run_qc(g, QCConfig())
+    assert not any("GeoNames" in x for x in g[0].qc_reasons)
     # expected-country check uses the derived country when none was reported
     recs2 = [rec(4, -12.0464, -77.0428)]
     run_qc(recs2, QCConfig(expected_countries=["EC"]))
