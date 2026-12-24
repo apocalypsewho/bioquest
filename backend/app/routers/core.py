@@ -200,7 +200,8 @@ async def qc_occurrences(key: str, mode: str, expected_countries: list[str]):
         raise HTTPException(502 if data["errors"] else 404, {"message": "No data", "errors": data["errors"]})
     cfg = QCConfig(target_keys={k: v for k, v in data["keys"].items()}, target_rank=t.rank,
                    expected_countries=expected_countries)
-    summary = run_qc(data["records"], cfg)
+    # CPU-bound: off the event loop, so health checks and other requests keep being answered (free plan = 0.1 CPU)
+    summary = await asyncio.to_thread(run_qc, data["records"], cfg)
     summary["notes"] = hub.truncation_warnings(data.get("source_info", {})) + summary["notes"]
     return data, summary
 
@@ -210,9 +211,9 @@ async def taxon_occurrences(key: str, mode: Mode = "live", expected_countries: s
                             db: Session = Depends(get_db)):
     countries = [c.strip() for c in expected_countries.split(",") if c.strip()]
     data, summary = await qc_occurrences(key, mode, countries)
-    _persist(db, data["records"])
+    await asyncio.to_thread(_persist, db, data["records"])
     t = data["taxon"]
-    out = [generalise_occurrence(r.to_dict(), t.is_sensitive) for r in data["records"]]
+    out = await asyncio.to_thread(lambda: [generalise_occurrence(r.to_dict(), t.is_sensitive) for r in data["records"]])
     return {
         "taxon": t.to_dict(), "keys": data["keys"], "provenance": data.get("provenance"),
         "records": out, "qc": summary, "source_info": data.get("source_info", {}), "errors": data["errors"],
@@ -229,7 +230,7 @@ async def gap_layer(minlon: float, minlat: float, maxlon: float, maxlat: float, 
         res = float(np.sqrt((maxlon - minlon) * (maxlat - minlat) / 10_000))
     grid = Grid([minlon, minlat, maxlon, maxlat], res)
     effort = await hub.effort_records(grid.bbox, mode)
-    g = compute_gap(effort["records"], grid)
+    g = await asyncio.to_thread(compute_gap, effort["records"], grid)
     return {"layer": grid.to_json(g["gap"]), "richness": grid.to_json(g["richness"]),
             "provenance": effort["provenance"], "note": effort["note"], "errors": effort["errors"],
             "weights": g["weights"],

@@ -36,6 +36,12 @@ _fit_slot = asyncio.Semaphore(1)
 _pool: ProcessPoolExecutor | None = None
 
 
+def _lower_priority():
+    import os
+
+    os.nice(15)  # the web API must stay responsive (health checks) while a model fits on the free plan's CPU
+
+
 def _fit_in_child(records, provider, cfg):
     return DistributionModelService().run(records, provider, cfg)
 
@@ -46,7 +52,7 @@ async def _fit(records, provider, cfg):
     global _pool
     if _pool is None:
         _pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"),
-                                    max_tasks_per_child=1)
+                                    max_tasks_per_child=1, initializer=_lower_priority)
     try:
         return await asyncio.get_running_loop().run_in_executor(_pool, _fit_in_child, records, provider, cfg)
     except BrokenProcessPool:
