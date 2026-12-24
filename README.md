@@ -231,7 +231,7 @@ Cada elemento de la UI lleva etiqueta: **LIVE DATA**, **DEMO DATA**, **MODEL OUT
   - Capitales: ≤1 km del punto GeoNames de una capital nacional → QUESTIONABLE, salvo registros con GPS (<100 m de incertidumbre).
   - Mar: el punto y sus 8 celdas vecinas de 1 km son mar en la máscara GLOBE → QUESTIONABLE. Si >50 % de los registros están en el mar, el taxón se trata como marino y no se marca.
   - Instituciones (herbarios, museos, zoológicos): **no se ejecuta** (no hay gazetteer offline).
-- Descargas grandes: se usan hasta 2000 registros por fuente. Si hay más, es una **muestra aleatoria** reproducible (GBIF `shuffle`, iNaturalist `order_by=random`) y el resumen QC y el modelo lo avisan. Para publicar, usa una descarga GBIF con DOI.
+- Descargas grandes: se usan hasta 1500 registros por fuente. Si hay más, es una **muestra aleatoria** reproducible (GBIF `shuffle`, iNaturalist `order_by=random`) y el resumen QC y el modelo lo avisan. Para publicar, usa una descarga GBIF con DOI.
 - En el servidor gratuito (512 MB): WorldClim 10m y la máscara de mar vienen dentro de la imagen; los modelos corren de uno en uno en un proceso aparte.
 - Con <10 celdas ocupadas tras el QC: *“Insufficient occurrence data for reliable model.”* y no se genera mapa.
 - Resolución por defecto 10′ (~18 km) con WorldClim 10m; para microendemismos conviene 30″ (más memoria y tiempo).

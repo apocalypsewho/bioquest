@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Literal
 
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,7 +23,9 @@ from ..services.explore import explore
 from ..services.landcover import get_landcover
 from ..services.literature import get_literature
 from ..services.geo import Grid
+from ..services import jobs
 from ..services.http import UpstreamError
+from ..services.limits import heavy_slot
 from ..services.occurrence_qc import QCConfig, run_qc
 from ..services.privacy import generalise_occurrence
 from ..services.sampling import compute_gap
@@ -200,42 +203,63 @@ async def qc_occurrences(key: str, mode: str, expected_countries: list[str]):
         raise HTTPException(502 if data["errors"] else 404, {"message": "No data", "errors": data["errors"]})
     cfg = QCConfig(target_keys={k: v for k, v in data["keys"].items()}, target_rank=t.rank,
                    expected_countries=expected_countries)
-    # CPU-bound: off the event loop, so health checks and other requests keep being answered (free plan = 0.1 CPU)
-    summary = await asyncio.to_thread(run_qc, data["records"], cfg)
+    summary = run_qc(data["records"], cfg)
     summary["notes"] = hub.truncation_warnings(data.get("source_info", {})) + summary["notes"]
     return data, summary
 
 
-@router.get("/taxa/{key}/occurrences")
-async def taxon_occurrences(key: str, mode: Mode = "live", expected_countries: str = "",
-                            db: Session = Depends(get_db)):
-    countries = [c.strip() for c in expected_countries.split(",") if c.strip()]
+async def occurrences_body(key: str, mode: str, countries: list[str]) -> bytes:
+    """Download + QC + save + encode one species' records (runs inside a job process, see services/jobs.py)."""
+    from ..db import SessionLocal
+
     data, summary = await qc_occurrences(key, mode, countries)
-    await asyncio.to_thread(_persist, db, data["records"])
+    db = SessionLocal()
+    try:
+        _persist(db, data["records"])
+    finally:
+        db.close()
     t = data["taxon"]
-    out = await asyncio.to_thread(lambda: [generalise_occurrence(r.to_dict(), t.is_sensitive) for r in data["records"]])
-    return {
+    return json.dumps({
         "taxon": t.to_dict(), "keys": data["keys"], "provenance": data.get("provenance"),
-        "records": out, "qc": summary, "source_info": data.get("source_info", {}), "errors": data["errors"],
+        "records": [generalise_occurrence(r.to_dict(), t.is_sensitive) for r in data["records"]],
+        "qc": summary, "source_info": data.get("source_info", {}), "errors": data["errors"],
         "sensitive": t.is_sensitive,
         "sensitive_note": "Coordinates generalised to 0.2° because the taxon is sensitive." if t.is_sensitive else None,
-    }
+    }, default=str).encode()
+
+
+async def _job(name: str, *args):
+    try:
+        async with heavy_slot():
+            return await jobs.run(name, *args)
+    except MemoryError as e:
+        raise HTTPException(503, str(e)) from None
+
+
+@router.get("/taxa/{key}/occurrences")
+async def taxon_occurrences(key: str, mode: Mode = "live", expected_countries: str = ""):
+    countries = [c.strip() for c in expected_countries.split(",") if c.strip()]
+    return Response(content=await _job("occurrences", key, mode, countries), media_type="application/json")
 
 
 # ------------------------------------------------------------------ sampling gap + explore
-@router.get("/gap")
-async def gap_layer(minlon: float, minlat: float, maxlon: float, maxlat: float, mode: Mode = "live",
-                    res: float = 0.02):
-    if (maxlon - minlon) * (maxlat - minlat) / res ** 2 > 10_000:
-        res = float(np.sqrt((maxlon - minlon) * (maxlat - minlat) / 10_000))
-    grid = Grid([minlon, minlat, maxlon, maxlat], res)
+async def gap_body(bbox: list[float], res: float, mode: str) -> dict:
+    grid = Grid(bbox, res)
     effort = await hub.effort_records(grid.bbox, mode)
-    g = await asyncio.to_thread(compute_gap, effort["records"], grid)
+    g = compute_gap(effort["records"], grid)
     return {"layer": grid.to_json(g["gap"]), "richness": grid.to_json(g["richness"]),
             "provenance": effort["provenance"], "note": effort["note"], "errors": effort["errors"],
             "weights": g["weights"],
             "stats": {"observations": int(g["n_records"].sum()), "taxa": len(g["taxon_counts"]),
                       "undersampled_cells": int((g["gap"] >= 60).sum()), "complete": effort["complete"]}}
+
+
+@router.get("/gap")
+async def gap_layer(minlon: float, minlat: float, maxlon: float, maxlat: float, mode: Mode = "live",
+                    res: float = 0.02):
+    if (maxlon - minlon) * (maxlat - minlat) / res ** 2 > 10_000:
+        res = float(np.sqrt((maxlon - minlon) * (maxlat - minlat) / 10_000))
+    return await _job("gap", [minlon, minlat, maxlon, maxlat], res, mode)
 
 
 class ExploreIn(BaseModel):
